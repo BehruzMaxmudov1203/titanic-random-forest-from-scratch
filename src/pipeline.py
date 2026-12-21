@@ -81,11 +81,14 @@ def _stratified_test_indices(y, n_test, rng):
 
 
 def train_test_split(X, y, test_size=0.2, random_state=42, stratify=None):
-    """Split rows into train and test sets with a local random generator.
+    """Split rows into train and test sets without touching the global RNG.
 
-    ``n_train = int(n_samples * (1 - test_size))`` as before. Pass the labels
-    as ``stratify`` to keep the class proportions in both splits. The global
-    numpy random state is not touched.
+    ``n_train = int(n_samples * (1 - test_size))`` as before. Without
+    ``stratify`` the rows are shuffled with a local ``RandomState``, which
+    reproduces exactly the split the original code made with
+    ``np.random.seed(random_state)``, so before/after results refer to the
+    same test rows. Pass the labels as ``stratify`` to keep the class
+    proportions in both splits (uses a local ``numpy.random.Generator``).
     """
     X = np.asarray(X)
     y = np.asarray(y)
@@ -100,13 +103,12 @@ def train_test_split(X, y, test_size=0.2, random_state=42, stratify=None):
     if n_train == 0 or n_test == 0:
         raise ValueError("test_size leaves an empty train or test split")
 
-    rng = np.random.default_rng(random_state)
-
     if stratify is None:
-        indices = rng.permutation(n_samples)
+        indices = np.random.RandomState(random_state).permutation(n_samples)
         train_indices = indices[:n_train]
         test_indices = indices[n_train:]
     else:
+        rng = np.random.default_rng(random_state)
         stratify = np.asarray(stratify)
         if len(stratify) != n_samples:
             raise ValueError("stratify must have one label per row")
@@ -173,9 +175,9 @@ def prepare_titanic_data(
 ):
     """Load, split and preprocess the data without test-set leakage.
 
-    The raw rows are split first (stratified by the target); every
-    preprocessing statistic is then fitted on the training rows only and
-    applied unchanged to the test rows.
+    The raw rows are split first (same 80/20 rows as the original code);
+    every preprocessing statistic is then fitted on the training rows only
+    and applied unchanged to the test rows.
     """
     logger.info("=" * 70)
     logger.info("TITANIC - LOCAL DATA PREPROCESSING")
@@ -194,7 +196,7 @@ def prepare_titanic_data(
     logger.info("=" * 60)
 
     train_rows, test_rows, y_train, y_test = train_test_split(
-        data, y, test_size=test_size, random_state=random_state, stratify=y
+        data, y, test_size=test_size, random_state=random_state
     )
     logger.info(f"Train: {len(train_rows)} samples")
     logger.info(f"Test: {len(test_rows)} samples")

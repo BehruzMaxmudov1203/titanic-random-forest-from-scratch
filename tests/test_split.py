@@ -38,14 +38,25 @@ def test_stratified_split_keeps_class_proportions():
     assert abs(y_test.mean() - y.mean()) < 0.01
 
 
-def test_split_does_not_touch_the_global_random_state():
+@pytest.mark.parametrize("stratified", [False, True])
+def test_split_does_not_touch_the_global_random_state(stratified):
     X, y = _data()
     np.random.seed(123)
     expected = np.random.rand()
 
     np.random.seed(123)
-    train_test_split(X, y, random_state=1, stratify=y)
+    train_test_split(X, y, random_state=1, stratify=y if stratified else None)
     assert np.random.rand() == expected
+
+
+def test_unstratified_split_reproduces_the_original_rows():
+    X, y = _data(1309)
+    X_train, X_test, _, _ = train_test_split(X, y, test_size=0.2, random_state=42)
+
+    np.random.seed(42)
+    legacy = np.random.permutation(1309)
+    np.testing.assert_array_equal(X_train, X[legacy[:1047]])
+    np.testing.assert_array_equal(X_test, X[legacy[1047:]])
 
 
 @pytest.mark.parametrize("test_size", [0.0, 1.0, -0.1, 2])
