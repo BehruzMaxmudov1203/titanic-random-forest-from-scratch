@@ -1,3 +1,4 @@
+import logging
 from pathlib import Path
 
 import numpy as np
@@ -8,10 +9,23 @@ from src.preprocessing import DataPreprocessor, find_column_index, normalize_col
 from src.preprocessing.preprocessor import NON_FEATURE_COLUMNS
 from src.visualization import save_result_plots
 
+logger = logging.getLogger(__name__)
+
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_DATASET = PROJECT_ROOT / "data" / "titanic.csv"
 DEFAULT_OUTPUT_DIR = PROJECT_ROOT / "outputs"
+
+
+def resolve_output_dir(output_dir=None):
+    return Path(output_dir) if output_dir is not None else DEFAULT_OUTPUT_DIR
+
+
+def ensure_output_dirs(output_dir=None):
+    """Create the output directory and its ``plots`` subdirectory."""
+    output_path = resolve_output_dir(output_dir)
+    (output_path / "plots").mkdir(parents=True, exist_ok=True)
+    return output_path
 
 
 def resolve_dataset_path(csv_path=None):
@@ -65,9 +79,9 @@ def build_feature_matrix(data, header, target_name="survived"):
             skipped_columns.append(name)
 
     if skipped_columns:
-        print("\nNon-numeric columns removed from model features:")
+        logger.info("\nNon-numeric columns removed from model features:")
         for name in skipped_columns:
-            print(f"  - {name}")
+            logger.info(f"  - {name}")
 
     if not feature_indices:
         raise ValueError("No numeric features were found for the model.")
@@ -80,9 +94,9 @@ def build_feature_matrix(data, header, target_name="survived"):
 
 
 def prepare_titanic_data(csv_path=None, output_dir=None):
-    print("=" * 70)
-    print("TITANIC - LOCAL DATA PREPROCESSING")
-    print("=" * 70)
+    logger.info("=" * 70)
+    logger.info("TITANIC - LOCAL DATA PREPROCESSING")
+    logger.info("=" * 70)
 
     dataset_path = resolve_dataset_path(csv_path)
     data, header = load_local_csv(dataset_path, has_header=True)
@@ -100,23 +114,22 @@ def prepare_titanic_data(csv_path=None, output_dir=None):
     data, header = preprocessor.select_features(data, header, target_name="survived")
     data = preprocessor.normalize_features(data, header, method="standard")
 
-    print("\n" + "=" * 60)
-    print("TRAIN-TEST SPLIT")
-    print("=" * 60)
+    logger.info("\n" + "=" * 60)
+    logger.info("TRAIN-TEST SPLIT")
+    logger.info("=" * 60)
 
     X, y, feature_names = build_feature_matrix(data, header, target_name="survived")
     X_train, X_test, y_train, y_test = train_test_split(X, y)
 
-    print(f"Train: {X_train.shape[0]} samples")
-    print(f"Test: {X_test.shape[0]} samples")
-    print(f"Features: {X_train.shape[1]}")
+    logger.info(f"Train: {X_train.shape[0]} samples")
+    logger.info(f"Test: {X_test.shape[0]} samples")
+    logger.info(f"Features: {X_train.shape[1]}")
 
-    output_path = Path(output_dir) if output_dir is not None else DEFAULT_OUTPUT_DIR
-    output_path.mkdir(parents=True, exist_ok=True)
+    output_path = ensure_output_dirs(output_dir)
 
-    print("\n" + "=" * 60)
-    print("SAVING PROCESSED DATA")
-    print("=" * 60)
+    logger.info("\n" + "=" * 60)
+    logger.info("SAVING PROCESSED DATA")
+    logger.info("=" * 60)
 
     train_data = np.column_stack([X_train, y_train])
     test_data = np.column_stack([X_test, y_test])
@@ -127,27 +140,27 @@ def prepare_titanic_data(csv_path=None, output_dir=None):
     save_numpy_to_csv(train_data, train_file, processed_header)
     save_numpy_to_csv(test_data, test_file, processed_header)
 
-    print(f"Train data saved: {train_file}")
-    print(f"Test data saved: {test_file}")
+    logger.info(f"Train data saved: {train_file}")
+    logger.info(f"Test data saved: {test_file}")
 
-    print("\n" + "=" * 60)
-    print("FINAL STATISTICS")
-    print("=" * 60)
+    logger.info("\n" + "=" * 60)
+    logger.info("FINAL STATISTICS")
+    logger.info("=" * 60)
 
-    print("\nDataset summary:")
-    print(f"  Total samples: {X.shape[0]}")
-    print(f"  Features: {len(feature_names)}")
-    print(f"  Classes: {np.unique(y)}")
+    logger.info("\nDataset summary:")
+    logger.info(f"  Total samples: {X.shape[0]}")
+    logger.info(f"  Features: {len(feature_names)}")
+    logger.info(f"  Classes: {np.unique(y)}")
 
-    print("\nClass distribution:")
+    logger.info("\nClass distribution:")
     for cls in np.unique(y):
         count = np.sum(y == cls)
-        print(f"  Class {cls}: {count:3d} ({count / len(y) * 100:.1f}%)")
+        logger.info(f"  Class {cls}: {count:3d} ({count / len(y) * 100:.1f}%)")
 
-    print("\nFeature list:")
+    logger.info("\nFeature list:")
     for index, name in enumerate(feature_names):
         column = X[:, index]
-        print(
+        logger.info(
             f"  {index + 1:2d}. {name:20s} | "
             f"mean={np.mean(column):.4f}, std={np.std(column):.4f}"
         )
@@ -156,9 +169,9 @@ def prepare_titanic_data(csv_path=None, output_dir=None):
 
 
 def train_random_forest(csv_path=None, output_dir=None, n_estimators=100):
-    print("\n" + "=" * 70)
-    print("RANDOM FOREST - TITANIC DATASET")
-    print("=" * 70)
+    logger.info("\n" + "=" * 70)
+    logger.info("RANDOM FOREST - TITANIC DATASET")
+    logger.info("=" * 70)
 
     (
         X_train,
@@ -169,7 +182,7 @@ def train_random_forest(csv_path=None, output_dir=None, n_estimators=100):
         preprocessor,
     ) = prepare_titanic_data(csv_path=csv_path, output_dir=output_dir)
 
-    print("\nTraining Random Forest...")
+    logger.info("\nTraining Random Forest...")
 
     random_forest = RandomForest(
         n_estimators=n_estimators,
@@ -188,20 +201,20 @@ def train_random_forest(csv_path=None, output_dir=None, n_estimators=100):
     y_pred = random_forest.predict(X_test)
     accuracy = np.mean(y_pred == y_test)
 
-    print("\nRESULTS:")
-    print(f"  Accuracy: {accuracy:.4f}")
-    print(f"  OOB Score: {random_forest.oob_score_:.4f}")
+    logger.info("\nRESULTS:")
+    logger.info(f"  Accuracy: {accuracy:.4f}")
+    logger.info(f"  OOB Score: {random_forest.oob_score_:.4f}")
 
-    print("\nTop 5 most important features:")
+    logger.info("\nTop 5 most important features:")
     sorted_indices = np.argsort(random_forest.feature_importances_)[::-1]
 
     for rank, feature_index in enumerate(sorted_indices[:5], start=1):
-        print(
+        logger.info(
             f"  {rank}. {feature_names[feature_index]}: "
             f"{random_forest.feature_importances_[feature_index]:.4f}"
         )
 
-    output_path = Path(output_dir) if output_dir is not None else DEFAULT_OUTPUT_DIR
+    output_path = ensure_output_dirs(output_dir)
     plot_paths = save_result_plots(
         output_path,
         feature_names,
@@ -211,9 +224,9 @@ def train_random_forest(csv_path=None, output_dir=None, n_estimators=100):
         y_pred,
     )
 
-    print("\nPlots saved:")
+    logger.info("\nPlots saved:")
     for path in plot_paths:
-        print(f"  - {path}")
+        logger.info(f"  - {path}")
 
     return {
         "model": random_forest,

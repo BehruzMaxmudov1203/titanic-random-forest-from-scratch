@@ -1,4 +1,8 @@
+import logging
+
 import numpy as np
+
+logger = logging.getLogger(__name__)
 
 IDENTIFIER_COLUMNS = {
     "passengerid",
@@ -67,15 +71,15 @@ class DataPreprocessor:
 
     def analyze_data(self, data, header):
         """Print a short data analysis report."""
-        print("\n" + "=" * 60)
-        print("DATA ANALYSIS")
-        print("=" * 60)
+        logger.info("\n" + "=" * 60)
+        logger.info("DATA ANALYSIS")
+        logger.info("=" * 60)
 
-        print(f"\nShape: {data.shape[0]} x {data.shape[1]}")
-        print(f"Columns: {len(header)}")
+        logger.info(f"\nShape: {data.shape[0]} x {data.shape[1]}")
+        logger.info(f"Columns: {len(header)}")
 
-        print("\nColumn analysis:")
-        print("-" * 60)
+        logger.info("\nColumn analysis:")
+        logger.info("-" * 60)
 
         for index, name in enumerate(header):
             column = data[:, index]
@@ -87,13 +91,13 @@ class DataPreprocessor:
 
             if len(non_empty) > 0 and _is_numeric_column(non_empty):
                 values = non_empty.astype(float)
-                print(
+                logger.info(
                     f"{index:2d}. {name:20s} | numeric  | "
                     f"{n_unique:3d} unique | missing: {n_missing:3d} | "
                     f"mean: {np.mean(values):.2f}"
                 )
             else:
-                print(
+                logger.info(
                     f"{index:2d}. {name:20s} | categoric | "
                     f"{n_unique:3d} unique | missing: {n_missing:3d}"
                 )
@@ -102,9 +106,9 @@ class DataPreprocessor:
 
     def handle_missing_values(self, data, header, strategy="median"):
         """Fill missing values with median/mean for numeric and mode for categoric."""
-        print("\n" + "=" * 60)
-        print("MISSING VALUE IMPUTATION")
-        print("=" * 60)
+        logger.info("\n" + "=" * 60)
+        logger.info("MISSING VALUE IMPUTATION")
+        logger.info("=" * 60)
 
         data_clean = data.copy()
 
@@ -130,7 +134,9 @@ class DataPreprocessor:
                     self.mean_values[name] = fill_value
 
                 data_clean[missing_mask, index] = str(fill_value)
-                print(f"{name}: {n_missing} missing -> {strategy}={fill_value:.2f}")
+                logger.info(
+                    "%s: %d missing -> %s=%.2f", name, n_missing, strategy, fill_value
+                )
             elif len(non_missing) > 0:
                 unique, counts = np.unique(non_missing, return_counts=True)
                 mode_index = np.argmax(counts)
@@ -138,7 +144,7 @@ class DataPreprocessor:
                 self.mode_values[name] = fill_value
 
                 data_clean[missing_mask, index] = fill_value
-                print(f"{name}: {n_missing} missing -> mode='{fill_value}'")
+                logger.info(f"{name}: {n_missing} missing -> mode='{fill_value}'")
 
         return data_clean
 
@@ -149,9 +155,9 @@ class DataPreprocessor:
 
         excluded = {normalize_column_name(column) for column in exclude_cols}
 
-        print("\n" + "=" * 60)
-        print("CATEGORICAL ENCODING")
-        print("=" * 60)
+        logger.info("\n" + "=" * 60)
+        logger.info("CATEGORICAL ENCODING")
+        logger.info("=" * 60)
 
         data_encoded = data.copy()
 
@@ -168,7 +174,7 @@ class DataPreprocessor:
             n_unique = len(unique_values)
 
             if n_unique >= max_categories:
-                print(f"{name}: {n_unique} categories -> skipped")
+                logger.info(f"{name}: {n_unique} categories -> skipped")
                 continue
 
             encoding = {value: code for code, value in enumerate(unique_values)}
@@ -177,19 +183,19 @@ class DataPreprocessor:
             encoded_column = np.array([encoding[value] for value in column])
             data_encoded[:, index] = encoded_column
 
-            print(f"{name}: {n_unique} category -> encoded")
+            logger.info(f"{name}: {n_unique} category -> encoded")
             for value, code in list(encoding.items())[:5]:
-                print(f"   '{value}' -> {code}")
+                logger.info(f"   '{value}' -> {code}")
             if n_unique > 5:
-                print(f"   ... and {n_unique - 5} more")
+                logger.info(f"   ... and {n_unique - 5} more")
 
         return data_encoded
 
     def feature_engineering(self, data, header):
         """Create Titanic-specific engineered features when source columns exist."""
-        print("\n" + "=" * 60)
-        print("FEATURE ENGINEERING")
-        print("=" * 60)
+        logger.info("\n" + "=" * 60)
+        logger.info("FEATURE ENGINEERING")
+        logger.info("=" * 60)
 
         data_new = data.copy()
         header_new = header.copy()
@@ -209,9 +215,9 @@ class DataPreprocessor:
             data_new = np.column_stack([data_new, family_size])
             header_new.append("FamilySize")
             new_features.append("FamilySize")
-            print("New feature: FamilySize (sibsp + parch + 1)")
+            logger.info("New feature: FamilySize (sibsp + parch + 1)")
         else:
-            print("SibSp or Parch column was not found")
+            logger.info("SibSp or Parch column was not found")
 
         if name_index is not None:
             titles = []
@@ -236,9 +242,9 @@ class DataPreprocessor:
             data_new = np.column_stack([data_new, title_encoded])
             header_new.append("Title")
             new_features.append("Title")
-            print("New feature: Title (Mr/Mrs/Miss/Master/Other)")
+            logger.info("New feature: Title (Mr/Mrs/Miss/Master/Other)")
         else:
-            print("Name column was not found")
+            logger.info("Name column was not found")
 
         if age_index is not None:
             age = data[:, age_index].astype(float)
@@ -251,9 +257,9 @@ class DataPreprocessor:
             data_new = np.column_stack([data_new, age_group])
             header_new.append("AgeGroup")
             new_features.append("AgeGroup")
-            print("New feature: AgeGroup (0:Child, 1:Teen, 2:Adult, 3:Senior)")
+            logger.info("New feature: AgeGroup (0:Child, 1:Teen, 2:Adult, 3:Senior)")
         else:
-            print("Age column was not found")
+            logger.info("Age column was not found")
 
         if (
             fare_index is not None
@@ -269,9 +275,9 @@ class DataPreprocessor:
             data_new = np.column_stack([data_new, fare_per_person])
             header_new.append("FarePerPerson")
             new_features.append("FarePerPerson")
-            print("New feature: FarePerPerson (fare / FamilySize)")
+            logger.info("New feature: FarePerPerson (fare / FamilySize)")
         else:
-            print("Fare, SibSp, or Parch column was not found")
+            logger.info("Fare, SibSp, or Parch column was not found")
 
         if sibsp_index is not None and parch_index is not None:
             sibsp = data[:, sibsp_index].astype(float)
@@ -281,11 +287,11 @@ class DataPreprocessor:
             data_new = np.column_stack([data_new, is_alone])
             header_new.append("IsAlone")
             new_features.append("IsAlone")
-            print("New feature: IsAlone (1: alone, 0: not alone)")
+            logger.info("New feature: IsAlone (1: alone, 0: not alone)")
         else:
-            print("SibSp or Parch column was not found")
+            logger.info("SibSp or Parch column was not found")
 
-        print(f"\n{len(new_features)} new features added")
+        logger.info(f"\n{len(new_features)} new features added")
 
         return data_new, header_new
 
@@ -296,9 +302,9 @@ class DataPreprocessor:
 
         excluded = {normalize_column_name(column) for column in exclude_cols}
 
-        print("\n" + "=" * 60)
-        print("FEATURE NORMALIZATION")
-        print("=" * 60)
+        logger.info("\n" + "=" * 60)
+        logger.info("FEATURE NORMALIZATION")
+        logger.info("=" * 60)
 
         data_norm = data.copy()
 
@@ -322,10 +328,12 @@ class DataPreprocessor:
                         max_value - min_value
                     )
                     self.scaler_params[name] = {"min": min_value, "max": max_value}
-                    print(f"{name}: min={min_value:.2f}, max={max_value:.2f} -> minmax")
+                    logger.info(
+                        "%s: min=%.2f, max=%.2f -> minmax", name, min_value, max_value
+                    )
                 else:
                     data_norm[:, index] = 0
-                    print(f"{name}: all values are identical -> 0")
+                    logger.info(f"{name}: all values are identical -> 0")
             elif method == "standard":
                 mean_value = np.mean(column_float)
                 std_value = np.std(column_float)
@@ -333,26 +341,26 @@ class DataPreprocessor:
                 if std_value > 0:
                     data_norm[:, index] = (column_float - mean_value) / std_value
                     self.scaler_params[name] = {"mean": mean_value, "std": std_value}
-                    print(
+                    logger.info(
                         f"{name}: mean={mean_value:.2f}, "
                         f"std={std_value:.2f} -> standard"
                     )
                 else:
                     data_norm[:, index] = 0
-                    print(f"{name}: std=0 -> 0")
+                    logger.info(f"{name}: std=0 -> 0")
 
         return data_norm
 
     def select_features(self, data, header, target_name="survived", top_k=10):
         """Print strongest absolute Pearson correlations with the target."""
-        print("\n" + "=" * 60)
-        print("FEATURE SELECTION")
-        print("=" * 60)
+        logger.info("\n" + "=" * 60)
+        logger.info("FEATURE SELECTION")
+        logger.info("=" * 60)
 
         target_index = find_column_index(header, [target_name])
 
         if target_index is None:
-            print(f"Target '{target_name}' was not found")
+            logger.info(f"Target '{target_name}' was not found")
             return data, header
 
         y = data[:, target_index].astype(float)
@@ -375,10 +383,10 @@ class DataPreprocessor:
 
         correlations.sort(key=lambda item: item[1], reverse=True)
 
-        print(f"Top {min(top_k, len(correlations))} features by correlation:")
-        print("-" * 40)
+        logger.info(f"Top {min(top_k, len(correlations))} features by correlation:")
+        logger.info("-" * 40)
 
         for index, (name, _, correlation) in enumerate(correlations[:top_k]):
-            print(f"{index + 1:2d}. {name:20s}: {correlation:+.4f}")
+            logger.info(f"{index + 1:2d}. {name:20s}: {correlation:+.4f}")
 
         return data, header

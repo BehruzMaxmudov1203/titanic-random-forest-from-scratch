@@ -1,7 +1,10 @@
 import csv
+import logging
 from pathlib import Path
 
 import numpy as np
+
+logger = logging.getLogger(__name__)
 
 
 def _list_available_csv_files():
@@ -26,24 +29,24 @@ def load_local_csv(filename, has_header=True, delimiter=","):
     path = Path(filename).expanduser()
 
     if not path.exists():
-        print(f"File not found: {path}")
+        logger.error("File not found: %s", path)
         csv_files = _list_available_csv_files()
 
         if csv_files:
-            print("Available CSV files:")
+            logger.info("Available CSV files:")
             for csv_file in csv_files:
-                print(f"  - {csv_file}")
+                logger.info("  - %s", csv_file)
 
         return None, None
 
-    print(f"File found: {path}")
+    logger.info("File found: %s", path)
 
     with path.open("r", encoding="utf-8", newline="") as file:
         reader = csv.reader(file, delimiter=delimiter)
         rows = [row for row in reader if any(cell.strip() for cell in row)]
 
     if not rows:
-        print("The CSV file is empty.")
+        logger.warning("The CSV file is empty.")
         return np.array([], dtype=object), []
 
     if has_header:
@@ -58,8 +61,8 @@ def load_local_csv(filename, has_header=True, delimiter=","):
         dtype=object,
     )
 
-    print(f"{len(data)} data rows loaded")
-    print(f"{len(header)} columns found")
+    logger.info("%d data rows loaded", len(data))
+    logger.info("%d columns found", len(header))
 
     return data, header
 

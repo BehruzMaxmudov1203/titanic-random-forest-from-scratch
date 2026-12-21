@@ -1,9 +1,15 @@
 import argparse
+import logging
 
-from src.pipeline import DEFAULT_DATASET, DEFAULT_OUTPUT_DIR, train_random_forest
+from src.pipeline import (
+    DEFAULT_DATASET,
+    DEFAULT_OUTPUT_DIR,
+    ensure_output_dirs,
+    train_random_forest,
+)
 
 
-def parse_args():
+def parse_args(argv=None):
     parser = argparse.ArgumentParser(description="Titanic Random Forest pipeline")
     parser.add_argument(
         "--csv",
@@ -13,7 +19,7 @@ def parse_args():
     parser.add_argument(
         "--output-dir",
         default=str(DEFAULT_OUTPUT_DIR),
-        help="Folder for processed CSV files. Default: outputs/",
+        help="Folder for processed CSV files and plots. Default: outputs/",
     )
     parser.add_argument(
         "--n-estimators",
@@ -21,12 +27,20 @@ def parse_args():
         default=100,
         help="Number of trees in the Random Forest.",
     )
+    parser.add_argument(
+        "--log-level",
+        default="INFO",
+        choices=["DEBUG", "INFO", "WARNING", "ERROR"],
+        help="Logging verbosity. Default: INFO",
+    )
 
-    return parser.parse_args()
+    return parser.parse_args(argv)
 
 
-def main():
-    args = parse_args()
+def main(argv=None):
+    args = parse_args(argv)
+    logging.basicConfig(level=args.log_level, format="%(message)s")
+    ensure_output_dirs(args.output_dir)
     train_random_forest(
         csv_path=args.csv,
         output_dir=args.output_dir,
