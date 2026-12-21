@@ -2,11 +2,19 @@ import argparse
 import logging
 
 from src.pipeline import (
+    CV_FOLDS,
     DEFAULT_DATASET,
     DEFAULT_OUTPUT_DIR,
     ensure_output_dirs,
     train_random_forest,
 )
+
+
+def _cv_folds(value):
+    folds = int(value)
+    if folds != 0 and folds < 2:
+        raise argparse.ArgumentTypeError("must be 0 (skip) or an integer >= 2")
+    return folds
 
 
 def parse_args(argv=None):
@@ -25,7 +33,16 @@ def parse_args(argv=None):
         "--n-estimators",
         type=int,
         default=100,
-        help="Number of trees in the Random Forest.",
+        help="Number of trees in the Random Forest. Default: 100",
+    )
+    parser.add_argument(
+        "--cv-folds",
+        type=_cv_folds,
+        default=CV_FOLDS,
+        help=(
+            "Stratified cross-validation folds on the training split "
+            f"(0 skips it). Default: {CV_FOLDS}"
+        ),
     )
     parser.add_argument(
         "--log-level",
@@ -45,6 +62,7 @@ def main(argv=None):
         csv_path=args.csv,
         output_dir=args.output_dir,
         n_estimators=args.n_estimators,
+        cv_folds=args.cv_folds,
     )
 
 

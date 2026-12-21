@@ -157,6 +157,9 @@ class DataPreprocessor:
     (``handle_missing_values``, ``encode_categorical``, ``normalize_features``)
     remain available; with their default ``fit=True`` they learn their
     statistics from the data they are given, exactly as before.
+
+    ``verbose=False`` moves the fitting report from INFO to DEBUG level
+    (useful when fitting once per cross-validation fold).
     """
 
     def __init__(
@@ -165,6 +168,7 @@ class DataPreprocessor:
         scaling_method="standard",
         max_categories=50,
         exclude_cols=None,
+        verbose=True,
     ):
         if missing_strategy not in MISSING_STRATEGIES:
             raise ValueError(
@@ -185,7 +189,13 @@ class DataPreprocessor:
         self.exclude_cols = set(
             DEFAULT_EXCLUDE_COLUMNS if exclude_cols is None else exclude_cols
         )
+        self.verbose = verbose
+        self._reporting = True
         self._reset()
+
+    def _report(self, message, *args):
+        """Log fitting details at INFO (or DEBUG when ``verbose=False``)."""
+        (logger.info if self._reporting else logger.debug)(message, *args)
 
     def _reset(self):
         self.mean_values = {}
@@ -253,16 +263,22 @@ class DataPreprocessor:
         return self.fit(data, header).transform(data, header)
 
     def _run_steps(self, data, header, fit):
-        data = self.handle_missing_values(
-            data, header, exclude_cols=self.exclude_cols, fit=fit
-        )
-        data = self.encode_categorical(
-            data, header, exclude_cols=self.exclude_cols, fit=fit
-        )
-        data, header = self.feature_engineering(data, header, verbose=fit)
-        data = self.normalize_features(
-            data, header, exclude_cols=self.exclude_cols, fit=fit
-        )
+        self._reporting = self.verbose
+        try:
+            data = self.handle_missing_values(
+                data, header, exclude_cols=self.exclude_cols, fit=fit
+            )
+            data = self.encode_categorical(
+                data, header, exclude_cols=self.exclude_cols, fit=fit
+            )
+            data, header = self.feature_engineering(
+                data, header, verbose=fit and self.verbose
+            )
+            data = self.normalize_features(
+                data, header, exclude_cols=self.exclude_cols, fit=fit
+            )
+        finally:
+            self._reporting = True
         return data, header
 
     def _required_input_columns(self, header):
@@ -345,9 +361,9 @@ class DataPreprocessor:
         excluded = _normalized_set(exclude_cols or ())
 
         if fit:
-            logger.info("\n" + "=" * 60)
-            logger.info("MISSING VALUE IMPUTATION")
-            logger.info("=" * 60)
+            self._report("\n" + "=" * 60)
+            self._report("MISSING VALUE IMPUTATION")
+            self._report("=" * 60)
 
         data_clean = data.copy()
 
@@ -371,11 +387,11 @@ class DataPreprocessor:
             )
 
             if fit and isinstance(fill_value, float):
-                logger.info(
+                self._report(
                     "%s: %d missing -> %s=%.2f", name, n_missing, strategy, fill_value
                 )
             elif fit:
-                logger.info(f"{name}: {n_missing} missing -> mode='{fill_value}'")
+                self._report(f"{name}: {n_missing} missing -> mode='{fill_value}'")
             else:
                 logger.debug("%s: filled %d missing values", name, n_missing)
 
@@ -416,9 +432,9 @@ class DataPreprocessor:
         excluded = _normalized_set(exclude_cols)
 
         if fit:
-            logger.info("\n" + "=" * 60)
-            logger.info("CATEGORICAL ENCODING")
-            logger.info("=" * 60)
+            self._report("\n" + "=" * 60)
+            self._report("CATEGORICAL ENCODING")
+            self._report("=" * 60)
 
         data_encoded = data.copy()
 
@@ -436,7 +452,7 @@ class DataPreprocessor:
                 n_unique = len(unique_values)
 
                 if n_unique >= max_categories:
-                    logger.info(f"{name}: {n_unique} categories -> skipped")
+                    self._report(f"{name}: {n_unique} categories -> skipped")
                     continue
 
                 encoding = {value: code for code, value in enumerate(unique_values)}
@@ -462,14 +478,13 @@ class DataPreprocessor:
 
         return data_encoded
 
-    @staticmethod
-    def _log_encoding(name, encoding):
+    def _log_encoding(self, name, encoding):
         n_unique = len(encoding)
-        logger.info(f"{name}: {n_unique} category -> encoded")
+        self._report(f"{name}: {n_unique} category -> encoded")
         for value, code in list(encoding.items())[:5]:
-            logger.info(f"   '{value}' -> {code}")
+            self._report(f"   '{value}' -> {code}")
         if n_unique > 5:
-            logger.info(f"   ... and {n_unique - 5} more")
+            self._report(f"   ... and {n_unique - 5} more")
 
     def feature_engineering(self, data, header, verbose=True):
         """Create Titanic-specific engineered features when source columns exist.
@@ -568,9 +583,9 @@ class DataPreprocessor:
         excluded = _normalized_set(exclude_cols)
 
         if fit:
-            logger.info("\n" + "=" * 60)
-            logger.info("FEATURE NORMALIZATION")
-            logger.info("=" * 60)
+            self._report("\n" + "=" * 60)
+            self._report("FEATURE NORMALIZATION")
+            self._report("=" * 60)
 
         data_norm = data.copy()
 
@@ -600,21 +615,21 @@ class DataPreprocessor:
             max_value = float(np.max(values))
             self.scaler_params[name] = {"min": min_value, "max": max_value}
             if max_value > min_value:
-                logger.info(
+                self._report(
                     "%s: min=%.2f, max=%.2f -> minmax", name, min_value, max_value
                 )
             else:
-                logger.info(f"{name}: all values are identical -> 0")
+                self._report(f"{name}: all values are identical -> 0")
         else:
             mean_value = float(np.mean(values))
             std_value = float(np.std(values))
             self.scaler_params[name] = {"mean": mean_value, "std": std_value}
             if std_value > 0:
-                logger.info(
+                self._report(
                     f"{name}: mean={mean_value:.2f}, std={std_value:.2f} -> standard"
                 )
             else:
-                logger.info(f"{name}: std=0 -> 0")
+                self._report(f"{name}: std=0 -> 0")
 
     @staticmethod
     def _scale_column(values, params):
