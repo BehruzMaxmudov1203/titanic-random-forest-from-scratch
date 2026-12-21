@@ -31,9 +31,7 @@ def test_imputation_and_scaling_use_training_rows_only(titanic_raw):
     assert preprocessor.scaler_params["age"]["mean"] == pytest.approx(
         imputed_age.mean()
     )
-    assert preprocessor.scaler_params["age"]["std"] == pytest.approx(
-        imputed_age.std()
-    )
+    assert preprocessor.scaler_params["age"]["std"] == pytest.approx(imputed_age.std())
 
     X_train = preprocessor.transform(train_rows, header)
     np.testing.assert_allclose(X_train.mean(axis=0), 0.0, atol=1e-9)

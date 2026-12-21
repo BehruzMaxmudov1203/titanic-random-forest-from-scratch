@@ -35,7 +35,9 @@ def check_tree_params(
     if task not in TASKS:
         raise ValueError(f"task must be one of {sorted(TASKS)}, got {task!r}")
     if task == "classification" and criterion not in CRITERIA:
-        raise ValueError(f"criterion must be one of {sorted(CRITERIA)}, got {criterion!r}")
+        raise ValueError(
+            f"criterion must be one of {sorted(CRITERIA)}, got {criterion!r}"
+        )
 
     if max_features is None or max_features in MAX_FEATURES_STRINGS:
         return
