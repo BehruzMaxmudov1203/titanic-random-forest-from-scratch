@@ -12,3 +12,6 @@ select = ["E", "F", "W", "I", "B", "UP"]
 testpaths = ["tests"]
 pythonpath = ["."]
 addopts = "-ra"
+markers = [
+    "slow: long-running checks (run in CI; skip locally with -m 'not slow')",
+]
