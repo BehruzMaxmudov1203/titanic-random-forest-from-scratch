@@ -1,3 +1,16 @@
+"""Leakage-safe preprocessing for the Titanic table, implemented with numpy.
+
+Typical use::
+
+    preprocessor = DataPreprocessor().fit(train_rows, header)
+    X_train = preprocessor.transform(train_rows, header)
+    X_test = preprocessor.transform(test_rows, header)
+
+``fit`` learns every statistic (imputation values, category codes, scaler
+parameters) from the rows it is given; ``transform`` only applies them, so the
+test split and inference rows never influence preprocessing.
+"""
+
 import logging
 
 import numpy as np
@@ -27,6 +40,20 @@ NON_FEATURE_COLUMNS = IDENTIFIER_COLUMNS | LEAKAGE_COLUMNS
 DEFAULT_EXCLUDE_COLUMNS = NON_FEATURE_COLUMNS | {"survived"}
 MISSING_VALUES = {"", "?", "na", "nan", "none", "null"}
 
+MISSING_STRATEGIES = {"median", "mean"}
+SCALING_METHODS = {"standard", "minmax"}
+
+# Source columns of every engineered feature (used to validate inference input).
+ENGINEERED_FEATURE_SOURCES = {
+    "FamilySize": ("sibsp", "parch"),
+    "Title": ("name",),
+    "AgeGroup": ("age",),
+    "FarePerPerson": ("fare", "sibsp", "parch"),
+    "IsAlone": ("sibsp", "parch"),
+}
+
+UNKNOWN_CATEGORY_CODE = -1
+
 
 def normalize_column_name(name):
     return str(name).strip().casefold()
@@ -50,6 +77,10 @@ def _is_missing(value):
     return normalize_column_name(value) in MISSING_VALUES
 
 
+def _missing_mask(column):
+    return np.array([_is_missing(value) for value in column], dtype=bool)
+
+
 def _is_numeric_column(column):
     try:
         column.astype(float)
@@ -58,19 +89,215 @@ def _is_numeric_column(column):
         return False
 
 
-class DataPreprocessor:
-    """Clean, encode, engineer, and normalize tabular data with numpy."""
+def _to_float(column, name):
+    try:
+        return column.astype(float)
+    except (TypeError, ValueError) as error:
+        raise ValueError(f"Column {name!r} contains non-numeric values") from error
 
-    def __init__(self):
+
+def _normalized_set(columns):
+    return {normalize_column_name(column) for column in columns}
+
+
+def select_feature_columns(data, header, exclude_cols):
+    """Return ``(indices, names, skipped)`` of numeric, non-excluded columns."""
+    excluded = _normalized_set(exclude_cols)
+    indices, names, skipped = [], [], []
+
+    for index, name in enumerate(header):
+        if normalize_column_name(name) in excluded:
+            continue
+        if _is_numeric_column(data[:, index]):
+            indices.append(index)
+            names.append(name)
+        else:
+            skipped.append(name)
+
+    if skipped:
+        logger.info("\nNon-numeric columns removed from model features:")
+        for name in skipped:
+            logger.info("  - %s", name)
+
+    return indices, names, skipped
+
+
+def feature_target_correlations(X, y, feature_names):
+    """Pearson correlation of every feature column with the target.
+
+    Returns ``(name, correlation)`` pairs sorted by absolute correlation;
+    constant columns (undefined correlation) are left out.
+    """
+    X = np.asarray(X, dtype=float)
+    y = np.asarray(y, dtype=float)
+    correlations = []
+
+    for index, name in enumerate(feature_names):
+        column = X[:, index]
+        if np.std(column) == 0 or np.std(y) == 0:
+            continue
+        correlations.append((name, float(np.corrcoef(column, y)[0, 1])))
+
+    correlations.sort(key=lambda item: abs(item[1]), reverse=True)
+    return correlations
+
+
+def log_feature_correlations(correlations, top_k=10):
+    logger.info("Top %d features by correlation:", min(top_k, len(correlations)))
+    logger.info("-" * 40)
+    for rank, (name, correlation) in enumerate(correlations[:top_k], start=1):
+        logger.info(f"{rank:2d}. {name:20s}: {correlation:+.4f}")
+
+
+class DataPreprocessor:
+    """Impute, encode, engineer and scale tabular data with numpy.
+
+    Use :meth:`fit` on training rows and :meth:`transform` on any rows
+    (training, test or inference). The older step methods
+    (``handle_missing_values``, ``encode_categorical``, ``normalize_features``)
+    remain available; with their default ``fit=True`` they learn their
+    statistics from the data they are given, exactly as before.
+    """
+
+    def __init__(
+        self,
+        missing_strategy="median",
+        scaling_method="standard",
+        max_categories=50,
+        exclude_cols=None,
+    ):
+        if missing_strategy not in MISSING_STRATEGIES:
+            raise ValueError(
+                f"missing_strategy must be one of {sorted(MISSING_STRATEGIES)}, "
+                f"got {missing_strategy!r}"
+            )
+        if scaling_method not in SCALING_METHODS:
+            raise ValueError(
+                f"scaling_method must be one of {sorted(SCALING_METHODS)}, "
+                f"got {scaling_method!r}"
+            )
+        if not isinstance(max_categories, int) or max_categories < 2:
+            raise ValueError("max_categories must be an int >= 2")
+
+        self.missing_strategy = missing_strategy
+        self.scaling_method = scaling_method
+        self.max_categories = max_categories
+        self.exclude_cols = set(
+            DEFAULT_EXCLUDE_COLUMNS if exclude_cols is None else exclude_cols
+        )
+        self._reset()
+
+    def _reset(self):
         self.mean_values = {}
         self.median_values = {}
         self.mode_values = {}
+        self.fill_values = {}
         self.scaler_params = {}
         self.encodings = {}
         self.feature_names = None
+        self.feature_names_ = None
+        self.required_columns_ = None
+        self.is_fitted_ = False
 
+    # ------------------------------------------------------------------
+    # Leakage-safe API
+    # ------------------------------------------------------------------
+    def fit(self, data, header):
+        """Learn all preprocessing statistics from ``data`` (training rows)."""
+        data, header = self._validate_table(data, header)
+        self._reset()
+
+        table, table_header = self._run_steps(data, header, fit=True)
+        _, feature_names, _ = select_feature_columns(
+            table, table_header, self.exclude_cols
+        )
+        if not feature_names:
+            raise ValueError("No numeric features were found for the model.")
+
+        self.feature_names_ = list(feature_names)
+        self.feature_names = list(feature_names)
+        self.required_columns_ = self._required_input_columns(header)
+        self.is_fitted_ = True
+        return self
+
+    def transform(self, data, header):
+        """Apply the fitted preprocessing and return the float feature matrix.
+
+        ``data`` may omit the target and the excluded columns, but it must
+        contain every column listed in ``required_columns_``.
+        """
+        self._check_is_fitted()
+        data, header = self._validate_table(data, header)
+
+        missing = [
+            column
+            for column in self.required_columns_
+            if find_column_index(header, [column]) is None
+        ]
+        if missing:
+            raise ValueError(f"Missing required input columns: {missing}")
+
+        table, table_header = self._run_steps(data, header, fit=False)
+        columns = [
+            _to_float(table[:, find_column_index(table_header, [name], True)], name)
+            for name in self.feature_names_
+        ]
+        X = np.column_stack(columns)
+
+        if not np.all(np.isfinite(X)):
+            raise ValueError("Preprocessed features contain NaN or infinite values")
+
+        return X
+
+    def fit_transform(self, data, header):
+        return self.fit(data, header).transform(data, header)
+
+    def _run_steps(self, data, header, fit):
+        data = self.handle_missing_values(
+            data, header, exclude_cols=self.exclude_cols, fit=fit
+        )
+        data = self.encode_categorical(
+            data, header, exclude_cols=self.exclude_cols, fit=fit
+        )
+        data, header = self.feature_engineering(data, header, verbose=fit)
+        data = self.normalize_features(
+            data, header, exclude_cols=self.exclude_cols, fit=fit
+        )
+        return data, header
+
+    def _required_input_columns(self, header):
+        needed = _normalized_set(self.feature_names_)
+        for feature in self.feature_names_:
+            needed |= set(ENGINEERED_FEATURE_SOURCES.get(feature, ()))
+        return [name for name in header if normalize_column_name(name) in needed]
+
+    def _check_is_fitted(self):
+        if not self.is_fitted_:
+            raise RuntimeError(
+                "This DataPreprocessor is not fitted yet. Call fit() first."
+            )
+
+    @staticmethod
+    def _validate_table(data, header):
+        data = np.asarray(data, dtype=object)
+        header = list(header)
+
+        if data.ndim != 2:
+            raise ValueError(f"Expected a 2D table, got {data.ndim}D input")
+        if data.shape[0] == 0:
+            raise ValueError("Expected at least one data row")
+        if data.shape[1] != len(header):
+            raise ValueError(
+                f"Header has {len(header)} columns but data has {data.shape[1]}"
+            )
+
+        return data, header
+
+    # ------------------------------------------------------------------
+    # Step methods
+    # ------------------------------------------------------------------
     def analyze_data(self, data, header):
-        """Print a short data analysis report."""
+        """Log a short data analysis report."""
         logger.info("\n" + "=" * 60)
         logger.info("DATA ANALYSIS")
         logger.info("=" * 60)
@@ -83,10 +310,9 @@ class DataPreprocessor:
 
         for index, name in enumerate(header):
             column = data[:, index]
-            missing_mask = np.array([_is_missing(value) for value in column])
+            missing_mask = _missing_mask(column)
             n_missing = int(np.sum(missing_mask))
-            unique_values = np.unique(column)
-            n_unique = len(unique_values)
+            n_unique = len(np.unique(column))
             non_empty = column[~missing_mask]
 
             if len(non_empty) > 0 and _is_numeric_column(non_empty):
@@ -104,60 +330,95 @@ class DataPreprocessor:
 
         return data
 
-    def handle_missing_values(self, data, header, strategy="median"):
-        """Fill missing values with median/mean for numeric and mode for categoric."""
-        logger.info("\n" + "=" * 60)
-        logger.info("MISSING VALUE IMPUTATION")
-        logger.info("=" * 60)
+    def handle_missing_values(
+        self, data, header, strategy=None, exclude_cols=None, fit=True
+    ):
+        """Fill missing values: median/mean for numeric columns, mode otherwise.
+
+        With ``fit=True`` the fill values are learned from ``data`` and stored
+        in ``fill_values``; with ``fit=False`` the stored values are applied.
+        Columns in ``exclude_cols`` are left untouched.
+        """
+        strategy = self.missing_strategy if strategy is None else strategy
+        if strategy not in MISSING_STRATEGIES:
+            raise ValueError(f"Unknown missing-value strategy: {strategy!r}")
+        excluded = _normalized_set(exclude_cols or ())
+
+        if fit:
+            logger.info("\n" + "=" * 60)
+            logger.info("MISSING VALUE IMPUTATION")
+            logger.info("=" * 60)
 
         data_clean = data.copy()
 
         for index, name in enumerate(header):
-            column = data[:, index]
-            missing_mask = np.array([_is_missing(value) for value in column])
-            n_missing = int(np.sum(missing_mask))
-
-            if n_missing == 0:
+            if normalize_column_name(name) in excluded:
                 continue
 
-            non_missing = column[~missing_mask]
-            is_numeric = len(non_missing) > 0 and _is_numeric_column(non_missing)
+            column = data[:, index]
+            missing_mask = _missing_mask(column)
+            n_missing = int(np.sum(missing_mask))
 
-            if is_numeric:
-                non_missing_numeric = non_missing.astype(float)
+            if fit:
+                self._fit_fill_value(name, column[~missing_mask], strategy)
 
-                if strategy == "median":
-                    fill_value = np.median(non_missing_numeric)
-                    self.median_values[name] = fill_value
-                else:
-                    fill_value = np.mean(non_missing_numeric)
-                    self.mean_values[name] = fill_value
+            if name not in self.fill_values or n_missing == 0:
+                continue
 
-                data_clean[missing_mask, index] = str(fill_value)
+            fill_value = self.fill_values[name]
+            data_clean[missing_mask, index] = (
+                str(fill_value) if isinstance(fill_value, float) else fill_value
+            )
+
+            if fit and isinstance(fill_value, float):
                 logger.info(
                     "%s: %d missing -> %s=%.2f", name, n_missing, strategy, fill_value
                 )
-            elif len(non_missing) > 0:
-                unique, counts = np.unique(non_missing, return_counts=True)
-                mode_index = np.argmax(counts)
-                fill_value = unique[mode_index]
-                self.mode_values[name] = fill_value
-
-                data_clean[missing_mask, index] = fill_value
+            elif fit:
                 logger.info(f"{name}: {n_missing} missing -> mode='{fill_value}'")
+            else:
+                logger.debug("%s: filled %d missing values", name, n_missing)
 
         return data_clean
 
-    def encode_categorical(self, data, header, exclude_cols=None, max_categories=50):
-        """Encode low-cardinality categorical columns as integer labels."""
+    def _fit_fill_value(self, name, non_missing, strategy):
+        if len(non_missing) == 0:
+            return
+
+        if _is_numeric_column(non_missing):
+            values = non_missing.astype(float)
+            if strategy == "median":
+                fill_value = float(np.median(values))
+                self.median_values[name] = fill_value
+            else:
+                fill_value = float(np.mean(values))
+                self.mean_values[name] = fill_value
+        else:
+            unique, counts = np.unique(non_missing, return_counts=True)
+            fill_value = unique[np.argmax(counts)]
+            self.mode_values[name] = fill_value
+
+        self.fill_values[name] = fill_value
+
+    def encode_categorical(
+        self, data, header, exclude_cols=None, max_categories=None, fit=True
+    ):
+        """Encode low-cardinality categorical columns as integer labels.
+
+        Codes follow the sorted order of the categories seen during fitting.
+        Categories that were not seen during fitting are encoded as -1.
+        """
         if exclude_cols is None:
             exclude_cols = DEFAULT_EXCLUDE_COLUMNS
+        if max_categories is None:
+            max_categories = self.max_categories
 
-        excluded = {normalize_column_name(column) for column in exclude_cols}
+        excluded = _normalized_set(exclude_cols)
 
-        logger.info("\n" + "=" * 60)
-        logger.info("CATEGORICAL ENCODING")
-        logger.info("=" * 60)
+        if fit:
+            logger.info("\n" + "=" * 60)
+            logger.info("CATEGORICAL ENCODING")
+            logger.info("=" * 60)
 
         data_encoded = data.copy()
 
@@ -167,39 +428,61 @@ class DataPreprocessor:
 
             column = data[:, index]
 
-            if _is_numeric_column(column):
+            if fit:
+                if _is_numeric_column(column):
+                    continue
+
+                unique_values = np.unique(column)
+                n_unique = len(unique_values)
+
+                if n_unique >= max_categories:
+                    logger.info(f"{name}: {n_unique} categories -> skipped")
+                    continue
+
+                encoding = {value: code for code, value in enumerate(unique_values)}
+                self.encodings[name] = encoding
+                self._log_encoding(name, encoding)
+
+            if name not in self.encodings:
                 continue
 
-            unique_values = np.unique(column)
-            n_unique = len(unique_values)
-
-            if n_unique >= max_categories:
-                logger.info(f"{name}: {n_unique} categories -> skipped")
-                continue
-
-            encoding = {value: code for code, value in enumerate(unique_values)}
-            self.encodings[name] = encoding
-
-            encoded_column = np.array([encoding[value] for value in column])
-            data_encoded[:, index] = encoded_column
-
-            logger.info(f"{name}: {n_unique} category -> encoded")
-            for value, code in list(encoding.items())[:5]:
-                logger.info(f"   '{value}' -> {code}")
-            if n_unique > 5:
-                logger.info(f"   ... and {n_unique - 5} more")
+            encoding = self.encodings[name]
+            codes = np.array(
+                [encoding.get(value, UNKNOWN_CATEGORY_CODE) for value in column]
+            )
+            n_unknown = int(np.sum(codes == UNKNOWN_CATEGORY_CODE))
+            if n_unknown:
+                logger.warning(
+                    "%s: %d value(s) not seen during fitting -> %d",
+                    name,
+                    n_unknown,
+                    UNKNOWN_CATEGORY_CODE,
+                )
+            data_encoded[:, index] = codes
 
         return data_encoded
 
-    def feature_engineering(self, data, header):
-        """Create Titanic-specific engineered features when source columns exist."""
-        logger.info("\n" + "=" * 60)
-        logger.info("FEATURE ENGINEERING")
-        logger.info("=" * 60)
+    @staticmethod
+    def _log_encoding(name, encoding):
+        n_unique = len(encoding)
+        logger.info(f"{name}: {n_unique} category -> encoded")
+        for value, code in list(encoding.items())[:5]:
+            logger.info(f"   '{value}' -> {code}")
+        if n_unique > 5:
+            logger.info(f"   ... and {n_unique - 5} more")
 
-        data_new = data.copy()
-        header_new = header.copy()
-        new_features = []
+    def feature_engineering(self, data, header, verbose=True):
+        """Create Titanic-specific engineered features when source columns exist.
+
+        This step is stateless: it learns nothing from the data.
+        """
+        log = logger.info if verbose else logger.debug
+        log("\n" + "=" * 60)
+        log("FEATURE ENGINEERING")
+        log("=" * 60)
+
+        new_columns = []
+        new_names = []
 
         sibsp_index = find_column_index(header, ["sibsp", "SibSp"])
         parch_index = find_column_index(header, ["parch", "Parch"])
@@ -207,44 +490,27 @@ class DataPreprocessor:
         age_index = find_column_index(header, ["age", "Age"])
         fare_index = find_column_index(header, ["fare", "Fare"])
 
+        family_size = None
         if sibsp_index is not None and parch_index is not None:
             sibsp = data[:, sibsp_index].astype(float)
             parch = data[:, parch_index].astype(float)
             family_size = sibsp + parch + 1
 
-            data_new = np.column_stack([data_new, family_size])
-            header_new.append("FamilySize")
-            new_features.append("FamilySize")
-            logger.info("New feature: FamilySize (sibsp + parch + 1)")
+            new_columns.append(family_size)
+            new_names.append("FamilySize")
+            log("New feature: FamilySize (sibsp + parch + 1)")
         else:
-            logger.info("SibSp or Parch column was not found")
+            log("SibSp or Parch column was not found")
 
         if name_index is not None:
-            titles = []
-
-            for name in data[:, name_index]:
-                name_lower = str(name).casefold()
-
-                if "mr." in name_lower:
-                    titles.append("Mr")
-                elif "mrs." in name_lower:
-                    titles.append("Mrs")
-                elif "miss." in name_lower:
-                    titles.append("Miss")
-                elif "master." in name_lower:
-                    titles.append("Master")
-                else:
-                    titles.append("Other")
-
             title_encoding = {"Mr": 0, "Mrs": 1, "Miss": 2, "Master": 3, "Other": 4}
-            title_encoded = np.array([title_encoding[title] for title in titles])
+            titles = [_extract_title(name) for name in data[:, name_index]]
 
-            data_new = np.column_stack([data_new, title_encoded])
-            header_new.append("Title")
-            new_features.append("Title")
-            logger.info("New feature: Title (Mr/Mrs/Miss/Master/Other)")
+            new_columns.append(np.array([title_encoding[title] for title in titles]))
+            new_names.append("Title")
+            log("New feature: Title (Mr/Mrs/Miss/Master/Other)")
         else:
-            logger.info("Name column was not found")
+            log("Name column was not found")
 
         if age_index is not None:
             age = data[:, age_index].astype(float)
@@ -254,57 +520,57 @@ class DataPreprocessor:
             age_group[(age >= 18) & (age < 60)] = 2
             age_group[age >= 60] = 3
 
-            data_new = np.column_stack([data_new, age_group])
-            header_new.append("AgeGroup")
-            new_features.append("AgeGroup")
-            logger.info("New feature: AgeGroup (0:Child, 1:Teen, 2:Adult, 3:Senior)")
+            new_columns.append(age_group)
+            new_names.append("AgeGroup")
+            log("New feature: AgeGroup (0:Child, 1:Teen, 2:Adult, 3:Senior)")
         else:
-            logger.info("Age column was not found")
+            log("Age column was not found")
 
-        if (
-            fare_index is not None
-            and sibsp_index is not None
-            and parch_index is not None
-        ):
+        if fare_index is not None and family_size is not None:
             fare = data[:, fare_index].astype(float)
-            sibsp = data[:, sibsp_index].astype(float)
-            parch = data[:, parch_index].astype(float)
-            family_size = sibsp + parch + 1
-            fare_per_person = fare / family_size
 
-            data_new = np.column_stack([data_new, fare_per_person])
-            header_new.append("FarePerPerson")
-            new_features.append("FarePerPerson")
-            logger.info("New feature: FarePerPerson (fare / FamilySize)")
+            new_columns.append(fare / family_size)
+            new_names.append("FarePerPerson")
+            log("New feature: FarePerPerson (fare / FamilySize)")
         else:
-            logger.info("Fare, SibSp, or Parch column was not found")
+            log("Fare, SibSp, or Parch column was not found")
 
-        if sibsp_index is not None and parch_index is not None:
-            sibsp = data[:, sibsp_index].astype(float)
-            parch = data[:, parch_index].astype(float)
-            is_alone = ((sibsp == 0) & (parch == 0)).astype(int)
-
-            data_new = np.column_stack([data_new, is_alone])
-            header_new.append("IsAlone")
-            new_features.append("IsAlone")
-            logger.info("New feature: IsAlone (1: alone, 0: not alone)")
+        if family_size is not None:
+            new_columns.append(((sibsp == 0) & (parch == 0)).astype(int))
+            new_names.append("IsAlone")
+            log("New feature: IsAlone (1: alone, 0: not alone)")
         else:
-            logger.info("SibSp or Parch column was not found")
+            log("SibSp or Parch column was not found")
 
-        logger.info(f"\n{len(new_features)} new features added")
+        log(f"\n{len(new_names)} new features added")
 
-        return data_new, header_new
+        data_new = data
+        for column in new_columns:
+            data_new = np.column_stack([data_new, column])
 
-    def normalize_features(self, data, header, method="standard", exclude_cols=None):
-        """Normalize numeric feature columns."""
+        return data_new, list(header) + new_names
+
+    def normalize_features(
+        self, data, header, method=None, exclude_cols=None, fit=True
+    ):
+        """Scale numeric feature columns (``standard`` or ``minmax``).
+
+        With ``fit=True`` the scaler parameters are learned from ``data``;
+        with ``fit=False`` the stored ``scaler_params`` are applied. Columns
+        that are constant during fitting are mapped to 0.
+        """
+        method = self.scaling_method if method is None else method
+        if method not in SCALING_METHODS:
+            raise ValueError(f"Unknown scaling method: {method!r}")
         if exclude_cols is None:
             exclude_cols = DEFAULT_EXCLUDE_COLUMNS
 
-        excluded = {normalize_column_name(column) for column in exclude_cols}
+        excluded = _normalized_set(exclude_cols)
 
-        logger.info("\n" + "=" * 60)
-        logger.info("FEATURE NORMALIZATION")
-        logger.info("=" * 60)
+        if fit:
+            logger.info("\n" + "=" * 60)
+            logger.info("FEATURE NORMALIZATION")
+            logger.info("=" * 60)
 
         data_norm = data.copy()
 
@@ -314,45 +580,60 @@ class DataPreprocessor:
 
             column = data_norm[:, index]
 
-            if not _is_numeric_column(column):
+            if fit:
+                if not _is_numeric_column(column):
+                    continue
+                self._fit_scaler_column(name, column.astype(float), method)
+
+            if name not in self.scaler_params:
                 continue
 
-            column_float = column.astype(float)
-
-            if method == "minmax":
-                min_value = np.min(column_float)
-                max_value = np.max(column_float)
-
-                if max_value > min_value:
-                    data_norm[:, index] = (column_float - min_value) / (
-                        max_value - min_value
-                    )
-                    self.scaler_params[name] = {"min": min_value, "max": max_value}
-                    logger.info(
-                        "%s: min=%.2f, max=%.2f -> minmax", name, min_value, max_value
-                    )
-                else:
-                    data_norm[:, index] = 0
-                    logger.info(f"{name}: all values are identical -> 0")
-            elif method == "standard":
-                mean_value = np.mean(column_float)
-                std_value = np.std(column_float)
-
-                if std_value > 0:
-                    data_norm[:, index] = (column_float - mean_value) / std_value
-                    self.scaler_params[name] = {"mean": mean_value, "std": std_value}
-                    logger.info(
-                        f"{name}: mean={mean_value:.2f}, "
-                        f"std={std_value:.2f} -> standard"
-                    )
-                else:
-                    data_norm[:, index] = 0
-                    logger.info(f"{name}: std=0 -> 0")
+            data_norm[:, index] = self._scale_column(
+                _to_float(column, name), self.scaler_params[name]
+            )
 
         return data_norm
 
+    def _fit_scaler_column(self, name, values, method):
+        if method == "minmax":
+            min_value = float(np.min(values))
+            max_value = float(np.max(values))
+            self.scaler_params[name] = {"min": min_value, "max": max_value}
+            if max_value > min_value:
+                logger.info(
+                    "%s: min=%.2f, max=%.2f -> minmax", name, min_value, max_value
+                )
+            else:
+                logger.info(f"{name}: all values are identical -> 0")
+        else:
+            mean_value = float(np.mean(values))
+            std_value = float(np.std(values))
+            self.scaler_params[name] = {"mean": mean_value, "std": std_value}
+            if std_value > 0:
+                logger.info(
+                    f"{name}: mean={mean_value:.2f}, std={std_value:.2f} -> standard"
+                )
+            else:
+                logger.info(f"{name}: std=0 -> 0")
+
+    @staticmethod
+    def _scale_column(values, params):
+        if "std" in params:
+            if params["std"] > 0:
+                return (values - params["mean"]) / params["std"]
+            return np.zeros_like(values)
+
+        span = params["max"] - params["min"]
+        if span > 0:
+            return (values - params["min"]) / span
+        return np.zeros_like(values)
+
     def select_features(self, data, header, target_name="survived", top_k=10):
-        """Print strongest absolute Pearson correlations with the target."""
+        """Log the strongest absolute Pearson correlations with the target.
+
+        This is a report only: no columns are removed. Call it on training
+        rows only, because it looks at the target.
+        """
         logger.info("\n" + "=" * 60)
         logger.info("FEATURE SELECTION")
         logger.info("=" * 60)
@@ -364,29 +645,24 @@ class DataPreprocessor:
             return data, header
 
         y = data[:, target_index].astype(float)
-        correlations = []
-
-        for index, name in enumerate(header):
-            normalized_name = normalize_column_name(name)
-
-            if index == target_index or normalized_name in NON_FEATURE_COLUMNS:
-                continue
-
-            try:
-                column = data[:, index].astype(float)
-                correlation = np.corrcoef(column, y)[0, 1]
-            except (TypeError, ValueError):
-                continue
-
-            if not np.isnan(correlation):
-                correlations.append((name, abs(correlation), correlation))
-
-        correlations.sort(key=lambda item: item[1], reverse=True)
-
-        logger.info(f"Top {min(top_k, len(correlations))} features by correlation:")
-        logger.info("-" * 40)
-
-        for index, (name, _, correlation) in enumerate(correlations[:top_k]):
-            logger.info(f"{index + 1:2d}. {name:20s}: {correlation:+.4f}")
+        indices, names, _ = select_feature_columns(
+            data, header, NON_FEATURE_COLUMNS | {normalize_column_name(target_name)}
+        )
+        X = data[:, indices].astype(float) if indices else np.empty((len(y), 0))
+        log_feature_correlations(feature_target_correlations(X, y, names), top_k)
 
         return data, header
+
+
+def _extract_title(name):
+    name_lower = str(name).casefold()
+
+    if "mr." in name_lower:
+        return "Mr"
+    if "mrs." in name_lower:
+        return "Mrs"
+    if "miss." in name_lower:
+        return "Miss"
+    if "master." in name_lower:
+        return "Master"
+    return "Other"
