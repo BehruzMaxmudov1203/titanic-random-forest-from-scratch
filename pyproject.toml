@@ -1,0 +1,14 @@
+# Tool configuration only; the project is run from a source checkout
+# (see README "Quick start"), so there is no build backend here.
+
+[tool.ruff]
+target-version = "py311"
+line-length = 88
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-ra"
