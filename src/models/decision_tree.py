@@ -146,36 +146,82 @@ class DecisionTree:
         return node
 
     def _find_best_split(self, X, y, feature_indices):
+        """Best ``(feature, threshold)`` by impurity decrease.
+
+        Every distinct feature value is a candidate threshold (``x <= t``
+        goes left). Per feature the samples are sorted once and the child
+        impurities of all thresholds come from cumulative class counts
+        (or sums for regression), which gives the same result as scoring
+        each threshold separately. Ties keep the first candidate in
+        (feature order, ascending threshold) order.
+        """
         n_samples = X.shape[0]
         best_gain = -1
         best_split = None
         current_impurity = self._compute_impurity(y)
 
+        if self.task == "classification":
+            targets = np.zeros((n_samples, self.n_classes))
+            targets[np.arange(n_samples), y] = 1.0
+        else:
+            # Centring keeps the running sums of squares well conditioned.
+            centred = y - np.mean(y)
+            targets = np.column_stack([centred, centred**2])
+
         for feature in feature_indices:
             values = X[:, feature]
+            order = np.argsort(values, kind="stable")
+            sorted_values = values[order]
 
-            for threshold in np.unique(values):
-                left_mask = values <= threshold
-                n_left = int(np.sum(left_mask))
-                n_right = n_samples - n_left
+            # Last position of each distinct value except the maximum
+            # (splitting at the maximum would leave the right side empty).
+            boundaries = np.flatnonzero(sorted_values[1:] != sorted_values[:-1])
+            n_left = boundaries + 1
+            n_right = n_samples - n_left
+            valid = (n_left >= self.min_samples_leaf) & (
+                n_right >= self.min_samples_leaf
+            )
+            if not np.any(valid):
+                continue
 
-                if n_left < self.min_samples_leaf or n_right < self.min_samples_leaf:
-                    continue
+            cumulative = np.cumsum(targets[order], axis=0)
+            left = cumulative[boundaries]
+            right = cumulative[-1] - left
 
-                weighted_impurity = (n_left / n_samples) * self._compute_impurity(
-                    y[left_mask]
-                ) + (n_right / n_samples) * self._compute_impurity(y[~left_mask])
-                gain = current_impurity - weighted_impurity
+            weighted_impurity = (n_left / n_samples) * self._impurity_from_stats(
+                left, n_left
+            ) + (n_right / n_samples) * self._impurity_from_stats(right, n_right)
+            gains = current_impurity - weighted_impurity
+            gains[~valid] = -np.inf
 
-                if gain > best_gain:
-                    best_gain = gain
-                    best_split = {
-                        "feature": feature,
-                        "threshold": threshold,
-                        "gain": gain,
-                    }
+            position = int(np.argmax(gains))
+            if gains[position] > best_gain:
+                best_gain = gains[position]
+                best_split = {
+                    "feature": feature,
+                    "threshold": sorted_values[boundaries[position]],
+                    "gain": gains[position],
+                }
 
         return best_split
+
+    def _impurity_from_stats(self, stats, counts):
+        """Impurity of many candidate children at once.
+
+        ``stats`` holds class counts (classification) or the sums of the
+        centred target and its square (regression) for each child.
+        """
+        if self.task == "regression":
+            mean = stats[:, 0] / counts
+            return np.maximum(stats[:, 1] / counts - mean**2, 0.0)
+
+        probs = stats / counts[:, None]
+
+        if self.criterion == "gini":
+            return 1 - np.sum(probs**2, axis=1)
+
+        safe = np.where(probs > 0, probs, 1.0)
+        return -np.sum(np.where(probs > 0, probs * np.log2(safe), 0.0), axis=1)
 
     def _compute_impurity(self, y):
         if len(y) == 0:
