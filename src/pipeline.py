@@ -5,7 +5,7 @@ import numpy as np
 from src.io import load_local_csv, save_numpy_to_csv
 from src.models import RandomForest
 from src.preprocessing import DataPreprocessor, find_column_index, normalize_column_name
-from src.preprocessing.preprocessor import IDENTIFIER_COLUMNS
+from src.preprocessing.preprocessor import NON_FEATURE_COLUMNS
 from src.visualization import save_result_plots
 
 
@@ -48,7 +48,7 @@ def train_test_split(X, y, test_size=0.2, random_state=42):
 
 def build_feature_matrix(data, header, target_name="survived"):
     target_index = find_column_index(header, [target_name, "Survived"], required=True)
-    excluded_columns = IDENTIFIER_COLUMNS | {
+    excluded_columns = NON_FEATURE_COLUMNS | {
         normalize_column_name(header[target_index])
     }
     feature_indices = []

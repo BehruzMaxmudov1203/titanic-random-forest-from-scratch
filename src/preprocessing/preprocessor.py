@@ -1,6 +1,5 @@
 import numpy as np
 
-
 IDENTIFIER_COLUMNS = {
     "passengerid",
     "passenger_id",
@@ -10,7 +9,18 @@ IDENTIFIER_COLUMNS = {
     "home.dest",
 }
 
-DEFAULT_EXCLUDE_COLUMNS = IDENTIFIER_COLUMNS | {"survived"}
+# Post-outcome columns: they were recorded after survival was already known
+# (`boat` = lifeboat number, `body` = body identification number), so using
+# them as features leaks the target into the model.
+LEAKAGE_COLUMNS = {
+    "boat",
+    "body",
+}
+
+# Columns that must never become model features.
+NON_FEATURE_COLUMNS = IDENTIFIER_COLUMNS | LEAKAGE_COLUMNS
+
+DEFAULT_EXCLUDE_COLUMNS = NON_FEATURE_COLUMNS | {"survived"}
 MISSING_VALUES = {"", "?", "na", "nan", "none", "null"}
 
 
@@ -351,7 +361,7 @@ class DataPreprocessor:
         for index, name in enumerate(header):
             normalized_name = normalize_column_name(name)
 
-            if index == target_index or normalized_name in IDENTIFIER_COLUMNS:
+            if index == target_index or normalized_name in NON_FEATURE_COLUMNS:
                 continue
 
             try:
