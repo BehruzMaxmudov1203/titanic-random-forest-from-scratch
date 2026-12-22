@@ -1,0 +1,133 @@
+{
+  "dataset": {
+    "path": "data/titanic.csv",
+    "n_rows": 1309,
+    "n_rows_dropped_missing_target": 0,
+    "class_counts": {
+      "0": 809,
+      "1": 500
+    }
+  },
+  "split": {
+    "method": "random permutation (seed 42), same rows as the original code",
+    "stratified": false,
+    "test_size": 0.2,
+    "random_state": 42,
+    "n_train": 1047,
+    "n_test": 262,
+    "train_class_counts": {
+      "0": 654,
+      "1": 393
+    },
+    "test_class_counts": {
+      "0": 155,
+      "1": 107
+    }
+  },
+  "excluded_columns": {
+    "identifiers": [
+      "cabin",
+      "home.dest",
+      "name",
+      "passenger_id",
+      "passengerid",
+      "ticket"
+    ],
+    "post_outcome_leakage": [
+      "boat",
+      "body"
+    ]
+  },
+  "features": [
+    "pclass",
+    "sex",
+    "age",
+    "sibsp",
+    "parch",
+    "fare",
+    "embarked",
+    "FamilySize",
+    "Title",
+    "AgeGroup",
+    "FarePerPerson",
+    "IsAlone"
+  ],
+  "model": {
+    "type": "RandomForest (implemented from scratch in src/models)",
+    "params": {
+      "n_estimators": 100,
+      "max_depth": 8,
+      "min_samples_split": 5,
+      "min_samples_leaf": 2,
+      "max_features": "sqrt",
+      "criterion": "gini",
+      "task": "classification",
+      "bootstrap": true,
+      "oob_score": true,
+      "random_state": 42
+    }
+  },
+  "test": {
+    "accuracy": 0.7595,
+    "precision": 0.7245,
+    "recall": 0.6636,
+    "f1": 0.6927,
+    "positive_label": 1,
+    "confusion_matrix": {
+      "labels": [
+        0,
+        1
+      ],
+      "rows": "actual",
+      "columns": "predicted",
+      "matrix": [
+        [
+          128,
+          27
+        ],
+        [
+          36,
+          71
+        ]
+      ]
+    }
+  },
+  "oob_accuracy": 0.83,
+  "baseline": {
+    "strategy": "always predict the majority class of the training split",
+    "majority_class": 0,
+    "test_accuracy": 0.5916
+  },
+  "feature_importances": {
+    "method": "mean decrease in Gini impurity, averaged over trees",
+    "values": {
+      "Title": 0.2659,
+      "sex": 0.2201,
+      "FarePerPerson": 0.1208,
+      "fare": 0.1095,
+      "pclass": 0.0711,
+      "age": 0.0701,
+      "FamilySize": 0.0479,
+      "sibsp": 0.0259,
+      "parch": 0.024,
+      "embarked": 0.0202,
+      "AgeGroup": 0.0159,
+      "IsAlone": 0.0084
+    }
+  },
+  "cross_validation": {
+    "n_splits": 5,
+    "stratified": true,
+    "data": "training split only; preprocessing refitted in every fold",
+    "fold_accuracy": [
+      0.8238,
+      0.8095,
+      0.8182,
+      0.8469,
+      0.7943
+    ],
+    "accuracy_mean": 0.8185,
+    "accuracy_std": 0.0173,
+    "baseline_accuracy_mean": 0.6246
+  }
+}

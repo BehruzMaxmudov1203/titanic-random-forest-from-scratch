@@ -1,2 +1,4 @@
-numpy
-matplotlib
+# Runtime dependencies. Lower bounds are the oldest versions tested;
+# upper bounds keep the next major release from being picked up untested.
+numpy>=1.26,<3
+matplotlib>=3.8,<4
